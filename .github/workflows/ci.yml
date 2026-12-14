@@ -1,0 +1,40 @@
+name: CI and release
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.3.3
+      - run: bun test
+      - run: touch runtime.env && RELEASE_SHA="$GITHUB_SHA" docker compose config --quiet
+      - run: bash -n deploy/release.sh
+  deploy:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && github.repository == 'tokenjet-io/x402-gateway'
+    needs: test
+    environment: production
+    concurrency: x402-production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Request deployment of the tested tag
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          umask 077
+          printf '%s\n' "$KEY" > "$RUNNER_TEMP/key"
+          printf '%s\n' "$KNOWN" > "$RUNNER_TEMP/hosts"
+          ssh -i "$RUNNER_TEMP/key" -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/hosts" "deploy-x402@$HOST" "$GITHUB_REF_NAME $GITHUB_SHA"

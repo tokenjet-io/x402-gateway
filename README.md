@@ -56,3 +56,11 @@ Check `GET /x402/v1/payments/{id}` using the EVM authorization nonce, Permit2 no
 ## License
 
 [MIT](LICENSE) © TokenJet
+
+## Container releases
+
+Use Docker Compose 2.30+ with an existing network shared by New API and PostgreSQL. Set `GATEWAY_NETWORK` to its name. Store the application variables in a private `runtime.env` file next to `compose.yaml` using raw, unquoted values. Set the internal database and model service hosts to the Compose service names. The container listens on all interfaces inside its network and publishes only on host loopback port 4020. The health endpoint checks access to both payment tables and returns the release SHA.
+
+For a manual installation, put the five runtime TypeScript files in `releases/<commit>`, point `current` at that directory and run `RELEASE_SHA=<commit> docker compose up -d --wait`. Install the schema first and check the unsigned quote before routing traffic. A container recreation interrupts active streams.
+
+The upstream CI tests main and pull requests. Release tags in the form `v1.2.3` trigger tests followed by a deployment request through the production environment. The host runs a separately installed copy of [deploy/release.sh](deploy/release.sh) with an existing bare Git repository at `source.git`. It verifies the tag, commit and main branch ancestry, then installs only runtime files. Compose and the host script are reviewed and installed separately. The previous release is reactivated if startup checks fail. To roll back manually, submit the previous tag and full commit hash to the same script on standard input. No database migration runs during release.
