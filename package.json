@@ -1,0 +1,8 @@
+{
+  "name": "x402-gateway",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "scripts": { "start": "bun server.ts", "test": "bun test" },
+  "engines": { "bun": ">=1.3.3" }
+}
