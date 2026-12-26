@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { abilityRows, optionRows, perTokenModels } from "./catalog.fixture";
 import { MAX_IMAGE_TOKENS, MAX_TEXT_BYTES, imageSize, promptSize, toAtomic, withAffinity, x402, x402Config } from "./x402";
 
 // A PNG of the given size whose base64 is padded to about `bytes` (the pixels are not read).
@@ -42,14 +43,9 @@ function fakeSql(opts: { used?: Set<string>; marks?: any[]; usedQuota?: number }
     if (text.includes("delivered and state='settle_failed'"))
       return marks.some((m) => m.state === "settle_failed" && m.delivered) ? [{ owed: 1 }] : [];
     if (text.includes("from public.options"))
-      return [
-        { key: "ModelRatio", value: JSON.stringify({ "deepseek-v4.1-flash": 0.4, "gpt-image-2": 1, "pricey-x": 15 }) },
-        { key: "CompletionRatio", value: JSON.stringify({ "deepseek-v4.1-flash": 4, "pricey-x": 5 }) },
-        { key: "GroupRatio", value: JSON.stringify({ default: 1 }) },
-        { key: "ModelPrice", value: JSON.stringify({ "gpt-image-2": 0.03 }) },
-      ];
+      return optionRows;
     if (text.includes("from public.abilities"))
-      return [{ model: "deepseek-v4.1-flash" }, { model: "gpt-image-2" }, { model: "pricey-x" }];
+      return abilityRows;
     if (text.includes("insert into public.tokens")) {
       issued.push(values.at(-1) as number);
       return [{ id: 7, key: "reqkey" }];
@@ -452,8 +448,11 @@ test("upto charges per token at the configured rate", () => {
 test("upto: every enabled per-token model is offered, with its output limit and price", async () => {
   const res = await x402(new Request("https://api.test/x402/v1/models"), new URL("https://api.test/x402/v1/models"), fakeSql().sql, "http://gateway", upto);
   const list = await res.json();
-  expect(list.data.map((m: any) => m.id)).toEqual(["deepseek-v4.1-flash", "pricey-x"]);
-  expect(list.data[0]).toMatchObject({ max_output_tokens: 384_000, pricing: { currency: "USDC" } });
+  expect(list.data.map((m: any) => m.id)).toEqual(perTokenModels);
+  const entry = (id: string) => list.data.find((m: any) => m.id === id);
+  expect(entry("deepseek-v4.1-flash")).toMatchObject({ max_output_tokens: 384_000, pricing: { currency: "USDC" } });
+  expect(entry("deepseek-v4.1-flash")).not.toHaveProperty("default_max_tokens");
+  expect(entry("claude-opus-5-6")).toMatchObject({ max_output_tokens: 128_000, default_max_tokens: 65_536 });
   expect((await uptoCall(req(undefined, { ...body, model: "gpt-image-2" }), fakeSql().sql)).status).toBe(400);
 });
 

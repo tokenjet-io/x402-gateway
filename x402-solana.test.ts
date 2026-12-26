@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { abilityRows, optionRows, ratioOf } from "./catalog.fixture";
+import { DEFAULT_OUTPUT, MAX_OUTPUT } from "./x402-models";
 import { SOLANA_DEVNET, resetFeePayerCache, x402, x402Config } from "./x402";
 
 // Solana x402: exact payments settled before the model runs, the unused part kept as wallet credit.
@@ -56,15 +58,9 @@ function fakeSql(opts: { credit?: number; usedQuota?: number } = {}) {
       return [{ balance: String(credits.get(k)) }];
     }
     if (text.includes("from public.options"))
-      return [
-        // The same catalog as x402.test.ts: x402.ts caches it for a minute across both files.
-        { key: "ModelRatio", value: JSON.stringify({ "deepseek-v4.1-flash": 0.4, "gpt-image-2": 1, "pricey-x": 15 }) },
-        { key: "CompletionRatio", value: JSON.stringify({ "deepseek-v4.1-flash": 4, "pricey-x": 5 }) },
-        { key: "GroupRatio", value: JSON.stringify({ default: 1 }) },
-        { key: "ModelPrice", value: JSON.stringify({ "gpt-image-2": 0.03 }) },
-      ];
+      return optionRows;
     if (text.includes("from public.abilities"))
-      return [{ model: "deepseek-v4.1-flash" }, { model: "gpt-image-2" }, { model: "pricey-x" }];
+      return abilityRows;
     if (text.includes("insert into public.tokens")) return [{ id: 7, key: "reqkey" }];
     if (text.includes("select used_quota")) return [{ used_quota: opts.usedQuota ?? 35, logged: 1 }];
     if (text.includes("from public.users")) return [{ id: 99 }];
@@ -310,4 +306,57 @@ test("BlockhashNotFound is reported without exposing facilitator diagnostics or 
   const r = await call(req(solPayment(evm.amount)), fakeSql().sql);
   expect(decode(r.headers.get("payment-required")).error).toBe("Payment invalid: solana_blockhash_not_found");
   expect(calls).toEqual(["https://x402.org/facilitator/verify"]);
+});
+
+// Models with a default sent when the caller sets no limit, then one that has none.
+const LIMITS: [id: string, max: number, sentByDefault: number | undefined][] = [
+  ["claude-opus-5-6", 128_000, 65_536], ["claude-sonnet-5-6", 128_000, 65_536],
+  ["deepseek-v4.1-flash-1214", 131_072, 65_536], ["qwen4-max", 131_072, 65_536],
+  ["kimi-k3.2-flash", 65_536, 65_536], ["qwen3.8-flash", 65_536, 65_536],
+  ["qwen3.8-max", 65_536, 65_536], ["qwen4-35b-a3b", 65_536, 65_536],
+  ["gpt-6.3-astra", 65_536, undefined],
+];
+for (const [model, max, sentByDefault] of LIMITS)
+  for (const stream of [false, true])
+    test(`${model}${stream ? ", streaming" : ""}: what is quoted on Base and Solana is what is sent`, async () => {
+      const ask = { model, stream, messages: [{ role: "user", content: "hi" }] };
+      // The quote for `output` tokens: a 20% margin, 500000 quota per CNY, 7 CNY per USDC, floored at 1000.
+      const [ratio, completion] = ratioOf(model);
+      const priceOf = (b: unknown, output: number) => {
+        const prompt = Math.ceil(Buffer.byteLength(JSON.stringify(b)) / 2) + 64;
+        return Math.max(1000, Math.ceil((Math.ceil((prompt + output * completion) * ratio * 1.2) * 1e6) / 500_000 / 7));
+      };
+      const sentFor = async (b: Record<string, unknown>, output: number, sent: Record<string, unknown>) => {
+        const offers = await quote(undefined, {}, b);
+        expect(offers.map((o) => o.network)).toEqual(["eip155:84532", SOLANA_DEVNET]);
+        for (const o of offers) expect(Math.abs(Number(o.amount) - priceOf(b, output))).toBeLessThanOrEqual(1);
+        let upstream: any;
+        mockNetwork();
+        const inner = globalThis.fetch;
+        globalThis.fetch = (async (input: any, init?: any) => {
+          if (String(input).startsWith("http://gateway")) {
+            upstream = JSON.parse(init.body);
+            if (stream) return new Response('data: {"choices":[]}\n\ndata: [DONE]\n\n', { headers: { "Content-Type": "text/event-stream" } });
+          }
+          return inner(input, init);
+        }) as typeof fetch;
+        const res = await call(req(solPayment(offers[1].amount), b), fakeSql().sql);
+        expect(res.status).toBe(200);
+        await res.text();
+        const { max_tokens, max_completion_tokens } = upstream;
+        expect({ max_tokens, max_completion_tokens }).toEqual({ max_tokens: undefined, max_completion_tokens: undefined, ...sent });
+        globalThis.fetch = realFetch;
+      };
+      await sentFor(ask, 65_536, sentByDefault ? { max_tokens: sentByDefault } : {});
+      for (const field of ["max_tokens", "max_completion_tokens"]) {
+        await sentFor({ ...ask, [field]: 100 }, 100, { [field]: 100 });
+        await sentFor({ ...ask, [field]: max }, max, { [field]: max });
+        const over = await call(req(undefined, { ...ask, [field]: max + 1 }), fakeSql().sql);
+        expect(over.status).toBe(400);
+        expect((await over.json()).error.message).toContain(`between 1 and ${max} `);
+      }
+    });
+
+test("a default never exceeds the model's own limit", () => {
+  for (const [id, tokens] of Object.entries(DEFAULT_OUTPUT)) expect(tokens).toBeLessThanOrEqual(MAX_OUTPUT[id] ?? 65_536);
 });

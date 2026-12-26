@@ -2,7 +2,7 @@ import type { SQL } from "bun";
 import { createHash, randomBytes } from "node:crypto";
 import { fail, now } from "./shared";
 import { cdpJwt } from "./cdp-auth";
-import { MAX_OUTPUT } from "./x402-models";
+import { DEFAULT_OUTPUT, MAX_OUTPUT } from "./x402-models";
 
 // Pay-per-request model calls over x402 (v2, scheme "exact", EIP-3009 USDC), no account needed.
 // Flow ("authorization" in the x402 spec): verify -> run the request -> settle -> respond.
@@ -345,7 +345,7 @@ const retireKey = (sql: SQL, tokenId: number) =>
   sql`update public.tokens set status=2,deleted_at=now() where id=${tokenId}`.catch(() => {});
 
 // New API bills (prompt + completion * CompletionRatio) * ModelRatio * GroupRatio quota.
-type Priced = { modelRatio: number; completionRatio: number; maxOutput: number };
+type Priced = { modelRatio: number; completionRatio: number; maxOutput: number; defaultOutput?: number };
 let ratioCache: { at: number; models: Map<string, Priced>; group: number } | null = null;
 // Per-token models enabled for the default group, with their ratios. Models priced per call
 // (ModelPrice: images, video) are left out.
@@ -370,6 +370,7 @@ async function catalog(sql: SQL, c: Config) {
       modelRatio: mr,
       completionRatio: Number(completion[model] ?? 1) || 1,
       maxOutput: MAX_OUTPUT[model] ?? c.fallbackMaxOutput,
+      defaultOutput: DEFAULT_OUTPUT[model],
     });
   }
   ratioCache = { at: Date.now(), models, group: Number(get("GroupRatio").default ?? 1) || 1 };
@@ -391,11 +392,14 @@ function uptoPrice(c: Config, m: Priced, group: number, prompt: PromptSize, requ
   const perToken = m.modelRatio * group * 1.2;
   // A token is at least two UTF-8 bytes on average, so half the text size bounds the text tokens.
   const promptBound = Math.ceil(prompt.textBytes / 2) + 64 + prompt.imageTokens;
-  let output = requested ?? m.maxOutput;
+  const unasked = Math.min(m.defaultOutput ?? m.maxOutput, m.maxOutput);
+  let output = requested ?? unasked;
   let inject: number | null = null;
   if (requested == null) {
+    // A default below the model's limit has to be sent, or the answer could outgrow the quote.
+    if (m.defaultOutput != null) inject = unasked;
     const affordable = Math.floor((toQuota(c.defaultQuote, c) / perToken - promptBound) / m.completionRatio);
-    if (affordable < m.maxOutput) output = inject = Math.max(Math.min(4096, m.maxOutput), affordable);
+    if (affordable < unasked) output = inject = Math.max(Math.min(4096, unasked), affordable);
   }
   const quota = Math.ceil((promptBound + output * m.completionRatio) * perToken);
   return { quota, amount: Math.max(c.minCharge, toAtomic(quota, c)), inject };
@@ -538,6 +542,7 @@ export async function x402(req: Request, url: URL, sql: SQL, origin: string, c =
                 const perMillion = (ratio: number) => Number(((ratio * group * 1e6) / QUOTA_PER_CNY / c.cnyPerUsdc).toFixed(6));
                 return {
                   id, object: "model", owned_by: "x402-gateway", max_output_tokens: m.maxOutput,
+                  ...(m.defaultOutput != null ? { default_max_tokens: Math.min(m.defaultOutput, m.maxOutput) } : {}),
                   pricing: { input_per_million: perMillion(m.modelRatio), output_per_million: perMillion(m.modelRatio * m.completionRatio), currency: "USDC" },
                 };
               })

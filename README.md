@@ -42,7 +42,7 @@ The service creates the dedicated `x402_pool` user and token on first use. Provi
 - Set `X402_PUBLIC_URL` to your public HTTPS origin. Configure TLS, rate limits and streaming on your reverse proxy. Keep the database and New API administration private.
 - Set `X402_FACILITATOR_URL` to a service supporting the selected scheme and network. Configure `X402_FACILITATOR_AUTH` or, for CDP, `CDP_API_KEY_ID` and `CDP_API_KEY_SECRET` through your secret store. Keep all credentials out of Git.
 - Choose the matching network, asset, recipient and facilitator together. The example defaults to Base Sepolia. USDC amounts use six decimals. `X402_PRICE=10000` specifies 0.01 USDC.
-- For `X402_SCHEME=upto`, review `X402_CNY_PER_USDC`, `X402_MIN_CHARGE`, `X402_DEFAULT_QUOTE`, `X402_MAX_CHARGE` and the 500,000 quota units per CNY assumption. Check output limits in [x402-models.ts](x402-models.ts). Use `X402_MODELS` to allow specific model IDs or `auto` for enabled per-token models in the default group.
+- For `X402_SCHEME=upto`, review `X402_CNY_PER_USDC`, `X402_MIN_CHARGE`, `X402_DEFAULT_QUOTE`, `X402_MAX_CHARGE` and the 500,000 quota units per CNY assumption. Check output limits in [x402-models.ts](x402-models.ts). It also lists the models whose requests get a default `max_tokens` when they set no limit; `GET /x402/v1/models` reports it as `default_max_tokens`. Use `X402_MODELS` to allow specific model IDs or `auto` for enabled per-token models in the default group.
 - For Solana, set `X402_SOLANA_ENABLED=true` and `X402_SOLANA_PAY_TO`. Defaults use devnet. Match `X402_SOLANA_NETWORK` and `X402_SOLANA_ASSET` to the facilitator. The fee payer comes from its supported networks unless pinned with `X402_SOLANA_FEE_PAYER`.
 
 ## Solana quotes and recovery
