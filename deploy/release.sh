@@ -12,7 +12,7 @@ git -C source.git merge-base --is-ancestor "$sha" refs/heads/main
 dir="releases/$sha"
 if [[ ! -d $dir ]]; then
   stage=$(mktemp -d releases/incoming.XXXXXXXX)
-  for file in server.ts x402.ts x402-models.ts cdp-auth.ts shared.ts; do
+  for file in server.ts database.ts x402.ts x402-models.ts cdp-auth.ts shared.ts; do
     git -C source.git show "$sha:$file" > "$stage/$file"
     chmod 644 "$stage/$file"
   done

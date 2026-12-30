@@ -1,11 +1,11 @@
-import { SQL } from "bun";
+import { openDatabase } from "./database";
 import { ApiError } from "./shared";
 import { x402, x402Config } from "./x402";
 
 const config = x402Config();
 if (!config.enabled) throw Error("Set X402_ENABLED=true and X402_PAY_TO to the recipient EVM address.");
 if (!process.env.DATABASE_URL) throw Error("DATABASE_URL is required");
-const sql = new SQL(process.env.DATABASE_URL);
+const sql = openDatabase(process.env.DATABASE_URL, { max: 10, statement: 20_000, limit: 30_000 });
 const origin = new URL(process.env.GATEWAY_ORIGIN || "http://127.0.0.1:3000").origin;
 const server = Bun.serve({
   hostname: process.env.HOST_BIND || "127.0.0.1",
