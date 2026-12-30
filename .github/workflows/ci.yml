@@ -25,7 +25,7 @@ jobs:
     environment: production
     concurrency: x402-production
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - name: Request deployment of the tested tag
         env:
