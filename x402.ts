@@ -915,6 +915,7 @@ function streamAnswer(
   let delivered = false; // at least one event with content reached the caller
   let errored = false; // the model reported an error inside the stream
   let closed = false; // settled, refused or marked; nothing left to record
+  let gone = false; // the caller left; cancel() records the outcome
   const finish = async (state: "settle" | "upstream_failed" | "cancelled", reason?: string) => {
     if (closed) return null;
     closed = true;
@@ -943,10 +944,11 @@ function streamAnswer(
           watch();
           const { done, value } = await reader.read();
           quiet();
+          if (gone) return;
           if (done) {
             if (pending) controller.enqueue(encoder.encode(pending));
             await finish("upstream_failed", "stream ended without [DONE]");
-            controller.close();
+            if (!gone) controller.close();
             return;
           }
           pending += decoder.decode(value, { stream: true });
@@ -962,6 +964,7 @@ function streamAnswer(
               out += line + "\n";
             } else out += rewrite(line) + "\n";
           }
+          if (gone) return;
           if (out) {
             controller.enqueue(encoder.encode(out));
             return;
@@ -969,11 +972,13 @@ function streamAnswer(
         }
       } catch (e) {
         quiet();
+        if (gone) return;
         await finish("upstream_failed", e instanceof Error ? e.name : "stream error").catch(() => {});
-        controller.error(e);
+        if (!gone) controller.error(e);
       }
     },
     async cancel(reason) {
+      gone = true;
       quiet();
       await reader.cancel(reason).catch(() => {});
       // A caller who hangs up after receiving part of the answer still pays for it.
