@@ -7,6 +7,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     mem_limit: 512m
+    # server.ts finishes running calls for up to 80 s.
+    stop_grace_period: 90s
     pids_limit: 128
     command: ["bun", "/app/server.ts"]
     volumes:

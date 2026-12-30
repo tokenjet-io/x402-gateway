@@ -5,7 +5,8 @@ cd /srv/tokenjet-x402
 exec 9>deploy.lock
 flock -w 90 9
 read -r tag sha rest
-[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ && -z $rest ]]
+# A third word, "now", skips the wait for running payments: for a rollback when the service does not answer.
+[[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && $sha =~ ^[0-9a-f]{40}$ && ( -z $rest || $rest == now ) ]]
 git -C source.git fetch --quiet --no-tags origin "+refs/tags/$tag:refs/tags/$tag" "+refs/heads/main:refs/heads/main"
 [[ $(git -C source.git rev-parse "refs/tags/$tag^{commit}") == "$sha" ]]
 git -C source.git merge-base --is-ancestor "$sha" refs/heads/main
@@ -18,6 +19,24 @@ if [[ ! -d $dir ]]; then
   done
   chmod 755 "$stage"
   mv "$stage" "$dir"
+fi
+# Payments a request is working on. Asked of the running container, which has the database address.
+running_payments() {
+  RELEASE_SHA=none docker compose exec -T x402 bun -e '
+    const sql = new Bun.SQL(process.env.DATABASE_URL, { max: 1 });
+    const now = Math.floor(Date.now() / 1000);
+    const [r] = await sql`select count(*)::int as n from tokenjet.x402_payments where state in (${"verified"},${"paid"}) and created_at > ${now - 1800}`;
+    console.log(r.n);
+    process.exit(0);' </dev/null
+}
+if [[ $rest != now && -n $(RELEASE_SHA=none docker compose ps -q --status running x402) ]]; then
+  for ((i = 0; ; i++)); do
+    count=$(running_payments)
+    [[ $count =~ ^[0-9]+$ ]]
+    if [[ $count == 0 ]]; then break; fi
+    if ((i == 36)); then echo "$count payments are still running. Nothing was changed." >&2; exit 1; fi
+    sleep 5
+  done
 fi
 previous=$(readlink current || true)
 activate() {

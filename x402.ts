@@ -528,7 +528,19 @@ export function withAffinity(body: Record<string, any>, payer: string) {
   return { ...body, user: "x402-" + createHash("sha256").update("tokenjet-x402:" + payer.toLowerCase()).digest("hex").slice(0, 24) };
 }
 
+// Payments being worked on. A streamed answer goes on after the response was returned, and is settled
+// even when the caller has left, so server.ts waits for these before it stops.
+export const running = new Set<number>();
+type Job = { id: number | null; streaming: boolean };
 export async function x402(req: Request, url: URL, sql: SQL, origin: string, c = x402Config()) {
+  const job: Job = { id: null, streaming: false };
+  try {
+    return await respond(req, url, sql, origin, c, job);
+  } finally {
+    if (job.id != null && !job.streaming) running.delete(job.id);
+  }
+}
+async function respond(req: Request, url: URL, sql: SQL, origin: string, c: Config, job: Job) {
   if (!c.enabled) fail("Not found", 404);
   if (url.pathname === "/x402/v1/models" && req.method === "GET")
     return Response.json(
@@ -692,7 +704,8 @@ export async function x402(req: Request, url: URL, sql: SQL, origin: string, c =
   const payerKey = onSolana ? payer : payer.toLowerCase();
   if (!onSolana) {
     const [owed] = await sql`select 1 as owed from tokenjet.x402_payments
-      where payer=${payerKey} and delivered and state='settle_failed' limit 1`;
+      where payer=${payerKey} and (delivered and state='settle_failed'
+        or delivered and state='settle_pending' and ${streaming} and created_at > ${now() - 3600}) limit 1`;
     if (owed) return ask("An earlier answer to this payer was delivered but its payment did not settle");
   }
 
@@ -701,6 +714,9 @@ export async function x402(req: Request, url: URL, sql: SQL, origin: string, c =
     values(${nonce},${reqs.network},${payerKey},${reqs.amount},${body.model},'verified',${now()})
     on conflict (nonce) do nothing returning id`;
   if (!row) return ask("Payment authorization was already used");
+  const id = Number(row.id);
+  job.id = id;
+  running.add(id);
 
   // Solana: draw the rest of the maximum from the wallet's credit, then settle before the model runs.
   let solanaReceipt: Record<string, any> | null = null;
@@ -853,13 +869,16 @@ export async function x402(req: Request, url: URL, sql: SQL, origin: string, c =
     );
   }
 
-  if (streaming)
+  if (streaming) {
+    job.streaming = true;
+    const done = () => void running.delete(id);
     return streamAnswer(
-      upstream, body.model, finish, abandon, timing.join(", "),
+      upstream, body.model, (delivered) => finish(delivered).finally(done), (...a) => abandon(...a).finally(done), timing.join(", "),
       () => call.abort(timeoutError("model went silent")), c.idleTimeoutMs,
       // Solana settled before the stream began, so its receipt can go out with the headers too.
       solanaReceipt ? { "PAYMENT-RESPONSE": b64(solanaReceipt) } : {},
     );
+  }
   const t2 = performance.now();
   const receipt = await finish(false);
   if (!onSolana) lap("settle", t2);
